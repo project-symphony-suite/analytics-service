@@ -5,12 +5,20 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Protocol
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+
+from analytics_service.stores import (
+    ClickHouseEventSink,
+    EventSink,
+    InMemoryEventSink,
+    validate_database_name,
+)
 
 _ADDRESS_PATTERN = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[^:]+):(\d{1,5})$")
 
@@ -49,26 +57,6 @@ _http_addr = validate_address(os.getenv("HTTP_ADDR", "0.0.0.0:8080"))
 _ = _http_addr
 
 
-class EventSink(Protocol):
-    def record(self, event_type: str) -> None: ...
-
-    def counts(self) -> dict[str, int]: ...
-
-
-class InMemoryEventSink:
-    def __init__(self) -> None:
-        self._counts: dict[str, int] = {}
-
-    def record(self, event_type: str) -> None:
-        self._counts[event_type] = self._counts.get(event_type, 0) + 1
-
-    def counts(self) -> dict[str, int]:
-        return dict(self._counts)
-
-
-_event_sink: EventSink = InMemoryEventSink()
-
-
 class DomainEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_id: str = Field(min_length=1, max_length=100)
@@ -79,7 +67,35 @@ class DomainEvent(BaseModel):
     )
 
 
-app = FastAPI(title="Project Symphony Analytics Service", version="0.1.0")
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    clickhouse_url = os.getenv("CLICKHOUSE_URL")
+    if clickhouse_url:
+        database = validate_database_name(os.getenv("CLICKHOUSE_DATABASE", "symphony"))
+        client = httpx.AsyncClient(
+            base_url=clickhouse_url.rstrip("/"),
+            auth=(os.getenv("CLICKHOUSE_USER", "symphony"), os.getenv("CLICKHOUSE_PASSWORD", "")),
+            timeout=3.0,
+            params={"database": database},
+        )
+        clickhouse_sink = ClickHouseEventSink(client)
+        try:
+            await clickhouse_sink.initialize()
+        except Exception:
+            await clickhouse_sink.close()
+            raise
+        sink: EventSink = clickhouse_sink
+    else:
+        sink = InMemoryEventSink()
+
+    application.state.event_sink = sink
+    try:
+        yield
+    finally:
+        await sink.close()
+
+
+app = FastAPI(title="Project Symphony Analytics Service", version="0.1.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -109,8 +125,13 @@ async def health() -> dict[str, str]:
 
 
 @app.get("/ready")
-async def ready() -> dict[str, str]:
-    return {"status": "ready", "scope": "process-only"}
+async def ready(request: Request) -> dict[str, str]:
+    sink: EventSink = request.app.state.event_sink
+    try:
+        await sink.ready()
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=503, detail="analytics store unavailable") from error
+    return {"status": "ready"}
 
 
 @app.get("/metrics", response_class=Response)
@@ -124,17 +145,26 @@ async def metrics() -> Response:
 
 
 @app.post("/v1/events", status_code=202)
-async def ingest_event(event: DomainEvent) -> dict[str, str]:
+async def ingest_event(event: DomainEvent, request: Request) -> dict[str, str]:
     if len(event.attributes) > 50:
         raise HTTPException(status_code=400, detail="too many event attributes")
-    _event_sink.record(event.event_type)
+    sink: EventSink = request.app.state.event_sink
+    try:
+        await sink.record(event.model_dump(mode="json"))
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=503, detail="analytics store unavailable") from error
     return {"eventId": event.event_id, "status": "accepted"}
 
 
 @app.get("/v1/reports/events")
-async def event_report(event_type: str | None = None) -> dict[str, object]:
+async def event_report(request: Request, event_type: str | None = None) -> dict[str, object]:
     if event_type is not None and len(event_type) > 100:
         raise HTTPException(status_code=400, detail="invalid event type")
+    sink: EventSink = request.app.state.event_sink
+    try:
+        counts = await sink.counts()
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=503, detail="analytics store unavailable") from error
     if event_type is not None:
-        return {"eventType": event_type, "count": _event_sink.counts().get(event_type, 0)}
-    return {"counts": dict(sorted(_event_sink.counts().items()))}
+        return {"eventType": event_type, "count": counts.get(event_type, 0)}
+    return {"counts": counts}

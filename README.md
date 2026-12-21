@@ -1,6 +1,6 @@
 # Analytics Service
 
-Project Symphony's Python analytics and reporting service. Phase 3 provides validated synthetic event ingestion and in-memory event count reports. Events and counts are lost on restart; Kafka ingestion and ClickHouse storage remain Phase 4/5 integrations.
+Project Symphony's Python analytics and reporting service. With `CLICKHOUSE_URL`, bounded event records append to the `domain_events_raw` ClickHouse table and reports deduplicate replayed event IDs using `ReplacingMergeTree` final reads. If the variable is omitted, the service uses an in-memory adapter for isolated development. Kafka ingestion remains Phase 5 work.
 
 ## Requirements
 
@@ -19,21 +19,23 @@ set -a && . ./.env && set +a
 uv run --locked python -m analytics_service
 ```
 
-The server listens on `HTTP_ADDR` (default `0.0.0.0:8080`). Keep real credentials out of `.env.example`; `.env` is ignored by Git.
+The server listens on `HTTP_ADDR` (default `0.0.0.0:8080`). The example ClickHouse values target the local Compose profile; replace credentials outside local development. `.env` is ignored by Git.
 
 ## Endpoints
 
 - `GET /health`: process health
-- `GET /ready`: process-only readiness; ClickHouse/Kafka checks will be added with those integrations.
+- `GET /ready`: process and configured ClickHouse readiness.
 - `GET /metrics`: Prometheus text format
-- `POST /v1/events`: accepts a bounded event envelope with `event_id`, `event_type`, `occurred_at`, and scalar `attributes`.
-- `GET /v1/reports/events`: reports in-memory event counts, optionally filtered by `event_type`.
+- `POST /v1/events`: appends a bounded event envelope with `event_id`, `event_type`, `occurred_at`, and scalar `attributes`.
+- `GET /v1/reports/events`: reports event counts, deduplicated by event ID, optionally filtered by `event_type`.
+
+`domain_events_raw` is append-oriented and partitioned by event month. Replayed event IDs may create duplicate raw rows; `FINAL` report reads collapse them by the `event_id` sorting key. Events are immutable, synthetic in this local slice, and Kafka replay/offset handling is deferred to Phase 5. ClickHouse errors fail readiness and return `503` for ingestion/report operations.
 
 Responses include `X-Request-ID`; request logs use JSON and include the ID, method, path and status.
 
 ## Quality gates
 
-Run `make hooks` once per checkout, then `make check`. The standard commands are `fmt`, `fmt-check`, `lint`, `typecheck`, `test`, `test-integration`, `build`, `scan`, and `check`. Integration tests use synthetic data and local fakes; no live providers are called.
+Run `make hooks` once per checkout, then `make check`. The standard commands are `fmt`, `fmt-check`, `lint`, `typecheck`, `test`, `test-integration`, `build`, `scan`, and `check`. Integration tests use synthetic data and require the local ClickHouse Compose service.
 
 ## Container
 
