@@ -8,7 +8,8 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 _ADDRESS_PATTERN = re.compile(r"^(?:\[[0-9a-fA-F:]+\]|[^:]+):(\d{1,5})$")
 
@@ -45,6 +46,19 @@ configure_logging()
 _logger = logging.getLogger("analytics_service")
 _http_addr = validate_address(os.getenv("HTTP_ADDR", "0.0.0.0:8080"))
 _ = _http_addr
+_event_counts: dict[str, int] = {}
+
+
+class DomainEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event_id: str = Field(min_length=1, max_length=100)
+    event_type: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_.-]+$")
+    occurred_at: datetime
+    attributes: dict[str, str | int | float | bool | None] = Field(
+        default_factory=dict, max_length=50
+    )
+
+
 app = FastAPI(title="Project Symphony Analytics Service", version="0.1.0")
 
 
@@ -87,3 +101,20 @@ async def metrics() -> Response:
         "analytics_service_up 1\n"
     )
     return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+
+@app.post("/v1/events", status_code=202)
+async def ingest_event(event: DomainEvent) -> dict[str, str]:
+    if len(event.attributes) > 50:
+        raise HTTPException(status_code=400, detail="too many event attributes")
+    _event_counts[event.event_type] = _event_counts.get(event.event_type, 0) + 1
+    return {"eventId": event.event_id, "status": "accepted"}
+
+
+@app.get("/v1/reports/events")
+async def event_report(event_type: str | None = None) -> dict[str, object]:
+    if event_type is not None and len(event_type) > 100:
+        raise HTTPException(status_code=400, detail="invalid event type")
+    if event_type is not None:
+        return {"eventType": event_type, "count": _event_counts.get(event_type, 0)}
+    return {"counts": dict(sorted(_event_counts.items()))}

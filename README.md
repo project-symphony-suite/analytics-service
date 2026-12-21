@@ -1,6 +1,6 @@
 # Analytics Service
 
-Project Symphony's Python analytics and reporting service. This scaffold provides only process health, readiness and metrics. ClickHouse connectivity, Kafka ingestion, event processing and report APIs are planned work and are not implemented yet.
+Project Symphony's Python analytics and reporting service. Phase 3 provides validated synthetic event ingestion and in-memory event count reports. Events and counts are lost on restart; Kafka ingestion and ClickHouse storage remain Phase 4/5 integrations.
 
 ## Requirements
 
@@ -26,6 +26,8 @@ The server listens on `HTTP_ADDR` (default `0.0.0.0:8080`). Keep real credential
 - `GET /health`: process health
 - `GET /ready`: process-only readiness; ClickHouse/Kafka checks will be added with those integrations.
 - `GET /metrics`: Prometheus text format
+- `POST /v1/events`: accepts a bounded event envelope with `event_id`, `event_type`, `occurred_at`, and scalar `attributes`.
+- `GET /v1/reports/events`: reports in-memory event counts, optionally filtered by `event_type`.
 
 Responses include `X-Request-ID`; request logs use JSON and include the ID, method, path and status.
 
