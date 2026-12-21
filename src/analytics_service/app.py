@@ -7,6 +7,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Protocol
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -46,7 +47,26 @@ configure_logging()
 _logger = logging.getLogger("analytics_service")
 _http_addr = validate_address(os.getenv("HTTP_ADDR", "0.0.0.0:8080"))
 _ = _http_addr
-_event_counts: dict[str, int] = {}
+
+
+class EventSink(Protocol):
+    def record(self, event_type: str) -> None: ...
+
+    def counts(self) -> dict[str, int]: ...
+
+
+class InMemoryEventSink:
+    def __init__(self) -> None:
+        self._counts: dict[str, int] = {}
+
+    def record(self, event_type: str) -> None:
+        self._counts[event_type] = self._counts.get(event_type, 0) + 1
+
+    def counts(self) -> dict[str, int]:
+        return dict(self._counts)
+
+
+_event_sink: EventSink = InMemoryEventSink()
 
 
 class DomainEvent(BaseModel):
@@ -107,7 +127,7 @@ async def metrics() -> Response:
 async def ingest_event(event: DomainEvent) -> dict[str, str]:
     if len(event.attributes) > 50:
         raise HTTPException(status_code=400, detail="too many event attributes")
-    _event_counts[event.event_type] = _event_counts.get(event.event_type, 0) + 1
+    _event_sink.record(event.event_type)
     return {"eventId": event.event_id, "status": "accepted"}
 
 
@@ -116,5 +136,5 @@ async def event_report(event_type: str | None = None) -> dict[str, object]:
     if event_type is not None and len(event_type) > 100:
         raise HTTPException(status_code=400, detail="invalid event type")
     if event_type is not None:
-        return {"eventType": event_type, "count": _event_counts.get(event_type, 0)}
-    return {"counts": dict(sorted(_event_counts.items()))}
+        return {"eventType": event_type, "count": _event_sink.counts().get(event_type, 0)}
+    return {"counts": dict(sorted(_event_sink.counts().items()))}
