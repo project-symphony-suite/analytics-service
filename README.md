@@ -5,7 +5,7 @@ Project Symphony's Python analytics and reporting service. With `CLICKHOUSE_URL`
 ## Requirements
 
 - Python 3.12.12 (`.python-version`)
-- uv 0.9.18, Gitleaks 8.30.1
+- uv 0.12.8, Gitleaks 8.30.1
 - Docker for container builds
 
 Install Ruff 0.14.10, mypy 1.19.1, and pip-audit 2.10.0 with `uv tool install`. Install Gitleaks 8.30.1 using your platform package manager.
@@ -43,3 +43,7 @@ Run `make hooks` once per checkout, then `make check`. The standard commands are
 docker build -t analytics-service:local .
 docker run --rm -p 8080:8080 analytics-service:local
 ```
+
+## Pull request checks
+
+GitHub runs `Required quality` on pull requests and merge groups using `make check` with disposable service containers. Locally, run the same checks with the dependencies above, then run `bash scripts/scan-image.sh` with Docker running. Docker pulls Trivy 0.69.3 automatically. A high or critical image vulnerability or a scan failure blocks this check. Fix the underlying issue and rerun the checks before merging.
