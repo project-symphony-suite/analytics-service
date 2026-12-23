@@ -81,3 +81,28 @@ def test_event_ingestion_rejects_unknown_fields(client: TestClient) -> None:
 def test_event_type_filter_rejects_oversized_value(client: TestClient) -> None:
     response = client.get("/v1/reports/events", params={"event_type": "a" * 101})
     assert response.status_code == 400
+
+
+def test_report_without_filter_includes_all_event_types(client: TestClient) -> None:
+    event = {
+        "event_id": "id",
+        "event_type": "booking.created",
+        "occurred_at": "2026-12-20T12:00:00Z",
+    }
+    assert client.post("/v1/events", json=event).status_code == 202
+    assert client.get("/v1/reports/events").json() == {"counts": {"booking.created": 1}}
+
+
+@pytest.mark.parametrize("size,status", [(50, 202), (51, 422)])
+def test_attributes_limit_is_enforced_before_ingestion(
+    client: TestClient, size: int, status: int
+) -> None:
+    event = {
+        "event_id": "at-limit",
+        "event_type": "booking.created",
+        "occurred_at": "2026-12-20T12:00:00Z",
+        "attributes": {str(i): i for i in range(size)},
+    }
+    assert client.post("/v1/events", json=event).status_code == status
+    counts = client.get("/v1/reports/events").json()["counts"]
+    assert counts == ({"booking.created": 1} if status == 202 else {})

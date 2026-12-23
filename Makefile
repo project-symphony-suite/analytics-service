@@ -10,10 +10,12 @@ lint:
 	uv run --locked ruff check .
 
 typecheck:
-	uv run --locked mypy src tests
+	uv run --locked mypy src tests scripts
+	uv run --locked pyright --warnings
 
 test:
-	uv run --locked pytest -m 'not integration' --cov=analytics_service --cov-fail-under=80
+	uv run --locked pytest -m 'not integration' --cov=analytics_service --cov-fail-under=95
+	uv run --locked coverage json -o - | uv run --locked python scripts/coverage_gate.py
 
 test-integration:
 	CLICKHOUSE_URL="$${CLICKHOUSE_URL:-http://127.0.0.1:8123}" CLICKHOUSE_DATABASE="$${CLICKHOUSE_DATABASE:-symphony}" CLICKHOUSE_USER="$${CLICKHOUSE_USER:-symphony}" CLICKHOUSE_PASSWORD="$${CLICKHOUSE_PASSWORD:-symphony_local_only}" uv run --locked pytest -m integration

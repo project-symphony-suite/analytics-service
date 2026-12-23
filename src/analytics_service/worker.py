@@ -21,7 +21,9 @@ async def projection(client: httpx.AsyncClient) -> Project:
                 "event_id": str(event.event_id),
                 "occurred_at": event.occurred_at,
                 "event_type": event.event_type,
-                "attributes": event.payload.model_dump(mode="json", exclude={"customer_user_id"}),
+                "attributes": event.payload.model_dump(
+                    mode="json", exclude={"customer_user_id"}, exclude_none=True
+                ),
             }
         )
 

@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
@@ -68,7 +68,7 @@ class DomainEvent(BaseModel):
 
 
 @asynccontextmanager
-async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
     clickhouse_url = os.getenv("CLICKHOUSE_URL")
     if clickhouse_url:
         database = validate_database_name(os.getenv("CLICKHOUSE_DATABASE", "symphony"))
@@ -146,8 +146,6 @@ async def metrics() -> Response:
 
 @app.post("/v1/events", status_code=202)
 async def ingest_event(event: DomainEvent, request: Request) -> dict[str, str]:
-    if len(event.attributes) > 50:
-        raise HTTPException(status_code=400, detail="too many event attributes")
     sink: EventSink = request.app.state.event_sink
     try:
         await sink.record(event.model_dump(mode="json"))
@@ -163,7 +161,7 @@ async def event_report(request: Request, event_type: str | None = None) -> dict[
     sink: EventSink = request.app.state.event_sink
     try:
         counts = await sink.counts()
-    except httpx.HTTPError as error:
+    except (httpx.HTTPError, ValueError) as error:
         raise HTTPException(status_code=503, detail="analytics store unavailable") from error
     if event_type is not None:
         return {"eventType": event_type, "count": counts.get(event_type, 0)}

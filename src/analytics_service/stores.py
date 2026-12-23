@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 import httpx
+from pydantic import BaseModel, Field, StrictInt, StrictStr
 
 Event = Mapping[str, object]
 
@@ -45,6 +46,11 @@ class InMemoryEventSink:
         return None
 
 
+class CountRow(BaseModel):
+    event_type: StrictStr = Field(min_length=1)
+    count: StrictInt | StrictStr
+
+
 class ClickHouseEventSink:
     """ClickHouse append adapter with event-ID deduplication in FINAL reports."""
 
@@ -73,7 +79,7 @@ class ClickHouseEventSink:
 
     async def record(self, event: Event) -> None:
         occurred_at = str(event["occurred_at"])
-        parsed_timestamp = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+        parsed_timestamp = datetime.fromisoformat(occurred_at)
         clickhouse_timestamp = parsed_timestamp.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[
             :-3
         ]
@@ -98,8 +104,10 @@ class ClickHouseEventSink:
         )
         counts: dict[str, int] = {}
         for line in response.text.splitlines():
-            row = json.loads(line)
-            counts[str(row["event_type"])] = int(row["count"])
+            row = CountRow.model_validate_json(line)
+            if not re.fullmatch(r"[0-9]+", str(row.count)):
+                raise ValueError("invalid event count")
+            counts[row.event_type] = int(row.count)
         return counts
 
     async def ready(self) -> None:
