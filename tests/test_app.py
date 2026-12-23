@@ -81,3 +81,13 @@ def test_event_ingestion_rejects_unknown_fields(client: TestClient) -> None:
 def test_event_type_filter_rejects_oversized_value(client: TestClient) -> None:
     response = client.get("/v1/reports/events", params={"event_type": "a" * 101})
     assert response.status_code == 400
+
+
+def test_report_without_filter_includes_all_event_types(client: TestClient) -> None:
+    event = {
+        "event_id": "id",
+        "event_type": "booking.created",
+        "occurred_at": "2026-12-20T12:00:00Z",
+    }
+    assert client.post("/v1/events", json=event).status_code == 202
+    assert client.get("/v1/reports/events").json() == {"counts": {"booking.created": 1}}

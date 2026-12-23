@@ -239,3 +239,51 @@ async def live() -> None:
                 "SETTINGS mutations_sync=1",
             )
             cleanup.raise_for_status()
+
+
+@pytest.mark.parametrize(
+    "status,attempts,reason",
+    [
+        (422, 1, "store_rejected"),
+        (429, 3, "store_unavailable"),
+        (503, 3, "store_unavailable"),
+    ],
+)
+def test_projection_retry_policy(status: int, attempts: int, reason: str) -> None:
+    request = httpx.Request("POST", "http://store.test")
+    response = httpx.Response(status, request=request)
+    project = AsyncMock(
+        side_effect=httpx.HTTPStatusError("store error", request=request, response=response)
+    )
+    publish = AsyncMock()
+    with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+        asyncio.run(deliver(sample(), project, publish))
+        assert sleep.await_count == attempts - 1
+    assert project.await_count == attempts
+    publish.assert_awaited_once()
+    assert publish.await_args is not None
+    assert json.loads(publish.await_args.args[1])["reason"] == reason
+
+
+def test_invalid_payment_event_type() -> None:
+    with pytest.raises(ValueError, match="invalid payment type"):
+        decode(sample("payment.unknown"))
+
+
+def test_worker_closes_store_after_broker_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLICKHOUSE_URL", "http://store.test")
+    monkeypatch.setenv("CLICKHOUSE_PASSWORD", "test")
+    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "broker.test:9092")
+    project = AsyncMock()
+    with (
+        patch.object(worker, "projection", return_value=project) as setup,
+        patch.object(worker, "consume", side_effect=TimeoutError) as consume,
+        pytest.raises(TimeoutError),
+    ):
+        asyncio.run(worker.main())
+    consume.assert_awaited_once_with(project, "broker.test:9092")
+    assert setup.await_args is not None
+    client = setup.await_args.args[0]
+    assert isinstance(client, httpx.AsyncClient)
+    assert client.base_url.host == "store.test"
+    assert client.is_closed
