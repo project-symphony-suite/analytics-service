@@ -3,7 +3,12 @@ name = "symphony-analytics-service"
 version = "0.1.0"
 description = "Project Symphony analytics and reporting service scaffold"
 requires-python = ">=3.12,<3.13"
-dependencies = ["fastapi==0.168.3", "httpx==0.28.1", "uvicorn[standard]==0.40.0"]
+dependencies = [
+    "aiokafka==0.15.0",
+    "fastapi==0.168.3",
+    "httpx==0.28.1",
+    "uvicorn[standard]==0.40.0",
+]
 
 [build-system]
 requires = ["hatchling==1.27.0"]
@@ -25,7 +30,7 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-mypy_path = "src"
+mypy_path = ["src", "typings"]
 packages = ["analytics_service"]
 
 [tool.pytest.ini_options]
