@@ -17,14 +17,21 @@ BOOKING = str(uuid4())
 PAYMENT = str(uuid4())
 
 
-def sample(kind: str = "booking.created") -> Message:
+def sample(
+    kind: str = "booking.created", *, saga: bool = False, revision: int | None = None
+) -> Message:
     domain = kind.split(".")[0]
     identifier = BOOKING if domain == "booking" else PAYMENT
     payload: dict[str, object] = {"booking_id": BOOKING, "customer_user_id": str(uuid4())}
     if domain == "booking":
         payload.update(
-            property_unit_id=str(uuid4()), revision=2 if kind == "booking.cancelled" else 1
+            property_unit_id=str(uuid4()),
+            revision=revision if revision is not None else (1 if kind == "booking.created" else 2),
         )
+        if saga:
+            payload["payment_id"] = PAYMENT
+            if kind == "booking.created":
+                payload.update(amount_minor=100, currency="USD", expires_at="2030-01-01T10:00:00Z")
     else:
         payload.update(payment_id=PAYMENT, amount_minor=100, currency="USD")
     body = {
@@ -40,6 +47,66 @@ def sample(kind: str = "booking.created") -> Message:
         "extra": True,
     }
     return Message(f"ps.{domain}.v1", 0, 0, identifier.encode(), json.dumps(body).encode())
+
+
+@pytest.mark.parametrize(
+    "kind, revision",
+    [
+        ("booking.created", 1),
+        ("booking.confirmed", 2),
+        ("booking.expired", 2),
+        ("booking.cancelled", 2),
+        ("booking.cancelled", 3),
+    ],
+)
+def test_saga_events(kind: str, revision: int) -> None:
+    event = decode(sample(kind, saga=True, revision=revision))
+    assert str(event.payload.payment_id) == PAYMENT
+
+
+@pytest.mark.parametrize(
+    "kind,revision",
+    [
+        ("booking.created", 2),
+        ("booking.confirmed", 3),
+        ("booking.expired", 1),
+        ("booking.cancelled", 4),
+    ],
+)
+def test_wrong_revision(kind: str, revision: int) -> None:
+    with pytest.raises(ValueError):
+        decode(sample(kind, saga=True, revision=revision))
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("currency", "usd"),
+        ("amount_minor", 0),
+        ("amount_minor", 9007199254740992),
+        ("expires_at", "2030-02-31T10:00:00Z"),
+        ("payment_id", None),
+    ],
+)
+def test_invalid_creation(field: str, value: object) -> None:
+    message = sample(saga=True)
+    assert message.value
+    body = json.loads(message.value)
+    body["payload"][field] = value
+    with pytest.raises(ValueError):
+        decode(Message(message.topic, 0, 0, message.key, json.dumps(body).encode()))
+    del body["payload"][field]
+    with pytest.raises(ValueError):
+        decode(Message(message.topic, 0, 0, message.key, json.dumps(body).encode()))
+
+
+def test_legacy_boundaries() -> None:
+    decode(sample("booking.cancelled"))
+    for kind in ("booking.expired", "booking.confirmed"):
+        with pytest.raises(ValueError):
+            decode(sample(kind))
+    with pytest.raises(ValueError):
+        decode(sample("booking.cancelled", revision=3))
 
 
 def test_retries() -> None:
@@ -129,8 +196,15 @@ async def live() -> None:
     )
     async with asyncio.timeout(90), worker.client_for_store() as client:
         valid = sample("payment.authorized")
-        booking = sample()
-        events = [valid, valid, booking]
+        voided = sample("payment.voided")
+        events = [
+            valid,
+            valid,
+            sample(saga=True),
+            sample("booking.expired", saga=True),
+            voided,
+            voided,
+        ]
         await admin.start()
         try:
             await admin.create_topics([NewTopic(t, 1, 1) for t in topics])
@@ -140,17 +214,19 @@ async def live() -> None:
                 assert event.value and event.key
                 await producer.send_and_wait(prefix + event.topic, event.value, key=event.key)
             await producer.send_and_wait(topics[0], b"poison", key=b"bad")
-            await worker.consume(project, servers, prefix, limit=4)
+            await worker.consume(project, servers, prefix, limit=len(events) + 1)
             await reader.start()
             dlq = await reader.getone()
             assert dlq.value and json.loads(dlq.value)["reason"] == "invalid_event"
-            event_id = decode(valid).event_id
+            expected = {str(decode(item).event_id) for item in events}
+            event_ids = ",".join(f"'{key}'" for key in expected)
             response = await client.post(
                 "/",
-                content=f"SELECT count() FROM domain_events_raw FINAL WHERE event_id='{event_id}'",
+                content="SELECT count() FROM domain_events_raw FINAL "
+                f"WHERE event_id IN ({event_ids})",
             )
             response.raise_for_status()
-            assert response.text.strip() == "1"
+            assert int(response.text) == len(expected)
         finally:
             await reader.stop()
             await producer.stop()
