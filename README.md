@@ -1,6 +1,6 @@
 # Analytics Service
 
-Project Symphony's Python analytics and reporting service. With `CLICKHOUSE_URL`, bounded event records append to the `domain_events_raw` ClickHouse table and reports deduplicate replayed event IDs using `ReplacingMergeTree` final reads. If the variable is omitted, the service uses an in-memory adapter for isolated development. Kafka ingestion remains Phase 5 work.
+Project Symphony's Python analytics and reporting service. With `CLICKHOUSE_URL`, bounded event records append to the `domain_events_raw` ClickHouse table and reports deduplicate replayed event IDs using `ReplacingMergeTree` final reads. If the variable is omitted, the service uses an in-memory adapter for isolated development.
 
 ## Requirements
 
@@ -47,3 +47,19 @@ docker run --rm -p 8080:8080 analytics-service:local
 ## Pull request checks
 
 GitHub runs `Required quality` on pull requests and merge groups using `make check` with disposable service containers. Locally, run the same checks with the dependencies above, then run `bash scripts/scan-image.sh` with Docker running. Docker pulls Trivy 0.69.3 automatically. A high or critical image vulnerability or a scan failure blocks this check. Fix the underlying issue and rerun the checks before merging.
+
+## Kafka worker
+
+Start Kafka and the local data stores, then run `make topics` in the platform repository. From this repository run the following in a separate process from the HTTP API.
+
+```sh
+export KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+export CLICKHOUSE_URL=http://127.0.0.1:8123 CLICKHOUSE_PASSWORD=symphony_local_only
+uv run --locked python -m analytics_service.worker
+```
+
+Group `ps.analytics.v1` reads `ps.booking.v1` and `ps.payment.v1`. Query `domain_events_raw FINAL` by event ID to verify a replay produced one logical event. Raw duplicates may exist until background merges. The original event ID and UTC timestamp must be immutable across replays.
+
+The worker validates v1 event metadata, keys and required payload fields and discards unknown additions. Customer IDs are omitted from the projection. Transient failures get three total attempts with exponential backoff and jitter. Malformed input and exhausted writes produce a source topic, partition, offset and reason on `ps.analytics.v1.dlq`. The worker only commits the next offset after a successful projection or acknowledged dead letter. A broker failure during publication or commit stops the worker so restart can retry the uncommitted input. Duplicate letters are possible. Deduplicate by source coordinates, investigate and replay the original event with its original key before source retention expires.
+
+Run `make check` with the same services online. The live test creates and removes unique Kafka topics and synthetic ClickHouse rows. Tests also inject transient failures and a failed dead-letter acknowledgement. The adapter uses aiokafka 0.15.0. Its small local type stubs describe the client methods used here and must be checked when upgrading.
