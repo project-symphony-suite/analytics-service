@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from analytics_service.stores import (
     ClickHouseEventSink,
@@ -61,7 +61,7 @@ class DomainEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_id: str = Field(min_length=1, max_length=100)
     event_type: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9_.-]+$")
-    occurred_at: datetime
+    occurred_at: AwareDatetime
     attributes: dict[str, str | int | float | bool | None] = Field(
         default_factory=dict, max_length=50
     )

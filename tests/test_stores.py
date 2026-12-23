@@ -39,7 +39,7 @@ def test_clickhouse_adapter_creates_table_inserts_and_reports() -> None:
             {
                 "event_id": "evt-1",
                 "event_type": "booking.created",
-                "occurred_at": "2026-12-20T12:00:00Z",
+                "occurred_at": "2026-12-20T17:30:00+05:30",
                 "attributes": {"source": "test"},
             }
         )
