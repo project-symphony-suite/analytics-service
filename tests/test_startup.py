@@ -1,6 +1,7 @@
 """Check actual module entry points without opening network listeners."""
 
 import runpy
+import sys
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -59,3 +60,12 @@ def test_store_outage_returns_unavailable(monkeypatch: pytest.MonkeyPatch) -> No
         assert client.post("/v1/events", json=event).status_code == 503
         assert client.get("/health").status_code == 200
     database.aclose.assert_awaited_once()
+
+
+def test_worker_cli_requires_store_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The worker is already imported by unit tests. Run it as a fresh CLI module.
+    module = "analytics_service.worker"
+    monkeypatch.delitem(sys.modules, module, raising=False)
+    monkeypatch.delenv("CLICKHOUSE_URL", raising=False)
+    with pytest.raises(KeyError, match="CLICKHOUSE_URL"):
+        runpy.run_module(module, run_name="__main__")

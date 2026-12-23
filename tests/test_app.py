@@ -91,3 +91,18 @@ def test_report_without_filter_includes_all_event_types(client: TestClient) -> N
     }
     assert client.post("/v1/events", json=event).status_code == 202
     assert client.get("/v1/reports/events").json() == {"counts": {"booking.created": 1}}
+
+
+@pytest.mark.parametrize("size,status", [(50, 202), (51, 422)])
+def test_attributes_limit_is_enforced_before_ingestion(
+    client: TestClient, size: int, status: int
+) -> None:
+    event = {
+        "event_id": "at-limit",
+        "event_type": "booking.created",
+        "occurred_at": "2026-12-20T12:00:00Z",
+        "attributes": {str(i): i for i in range(size)},
+    }
+    assert client.post("/v1/events", json=event).status_code == status
+    counts = client.get("/v1/reports/events").json()["counts"]
+    assert counts == ({"booking.created": 1} if status == 202 else {})
