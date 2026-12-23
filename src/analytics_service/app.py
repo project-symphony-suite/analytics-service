@@ -146,8 +146,6 @@ async def metrics() -> Response:
 
 @app.post("/v1/events", status_code=202)
 async def ingest_event(event: DomainEvent, request: Request) -> dict[str, str]:
-    if len(event.attributes) > 50:
-        raise HTTPException(status_code=400, detail="too many event attributes")
     sink: EventSink = request.app.state.event_sink
     try:
         await sink.record(event.model_dump(mode="json"))
