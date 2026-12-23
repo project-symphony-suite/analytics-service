@@ -106,3 +106,16 @@ def test_attributes_limit_is_enforced_before_ingestion(
     assert client.post("/v1/events", json=event).status_code == status
     counts = client.get("/v1/reports/events").json()["counts"]
     assert counts == ({"booking.created": 1} if status == 202 else {})
+
+
+def test_naive_timestamp_never_reaches_sink(client: TestClient) -> None:
+    event = {
+        "event_id": "tz-test",
+        "event_type": "booking.created",
+        "occurred_at": "2026-12-20T12:00:00",
+    }
+    assert client.post("/v1/events", json=event).status_code == 422
+    report = client.get("/v1/reports/events", params={"event_type": "booking.created"})
+    assert report.json()["count"] == 0
+    event["occurred_at"] += "+05:30"
+    assert client.post("/v1/events", json=event).status_code == 202
